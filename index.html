@@ -453,18 +453,20 @@ window.ZenoSignatureVoiceClips = [
    ============================================================ */
 
 // ---- Load-bearing configuration (WebLLM stays pinned for stability) ----
-// v0.15 brain retune: Medium moves Qwen3-1.7B -> gemma-2-2b-it. Gemma 2 2B is
-// the best-evidenced ~2B model in WebLLM 0.2.82's prebuilt registry (strong
-// MMLU/GSM8K for its size, excellent instruction-following) at the same
-// memory class as the 1.7B it replaces — smarter answers, similar latency.
-// Fast stays SmolLM2-360M (a "hi" must stay instant — Andrew's 2026-10-14
-// rule). Slow stays Qwen2.5-3B: Qwen3-4B's Q4 weights + runtime/KV overhead
-// are still not a safe fit for iPad Safari's WebGPU memory budgets, so 3B
-// remains the strongest tier we can responsibly auto-load.
+// v0.20 brain retune (Dec 8 ship, prove-it Dec 2): Slow moves Qwen2.5-3B
+// -> Qwen3-1.7B. Measured on the 18-case tool-parse set: the 1.7B parses
+// 17/18 vs the 3B's 9/18 (the 3B answers in chat instead of calling the
+// tool in 7 cases), recall-by-meaning 20/20 holds, and the 1.7B weights
+// are 0.93 GB smaller. The 1.7B id is in WebLLM 0.2.82's prebuilt registry
+// (Qwen3-1.7B-q4f16_1-MLC), so it loads the same way the 3B did — first
+// Slow use after this ship downloads it once (~1.1 GB), then it is cached.
+// Medium stays Gemma 2 2B (v0.15), Fast stays SmolLM2-360M.
+// (v0.15 note kept: Qwen3-4B's Q4 weights + runtime/KV overhead are still
+// not a safe fit for iPad Safari's WebGPU memory budgets.)
 const BRAIN_TIERS = {
   fast:   { id: "SmolLM2-360M-Instruct-q4f16_1-MLC", label: "Fast", detail: "SmolLM2 360M · Q4" },
   medium: { id: "gemma-2-2b-it-q4f16_1-MLC", label: "Medium", detail: "Gemma 2 2B · Q4" },
-  slow:   { id: "Qwen2.5-3B-Instruct-q4f16_1-MLC", label: "Slow", detail: "Qwen2.5 3B · Q4" }
+  slow:   { id: "Qwen3-1.7B-q4f16_1-MLC", label: "Slow", detail: "Qwen3 1.7B · Q4" }
 };
 const WEBLLM_URL = "assets/webllm-0.2.82.iife.js";
 const ENGINE_OPTS = { context_window_size: 2048 };
@@ -473,7 +475,7 @@ const ENGINE_OPTS = { context_window_size: 2048 };
 // repetition_penalty, frequency_penalty, presence_penalty per-request).
 // repetition_penalty > 1.0 encourages fresh tokens; frequency/presence
 // penalties discourage verbatim loops. Temperature 0.8 (up from 0.7)
-// for more varied phrasing out of the 1.7B model.
+// for more varied phrasing out of the small models.
 const GEN_OPTS = { stream: false, temperature: 0.8, max_tokens: 256,
   repetition_penalty: 1.12, frequency_penalty: 0.25, presence_penalty: 0.25 };
 // Variety + personality rules (v0.6): the system prompt now DEMANDS fresh
@@ -1191,19 +1193,21 @@ const WebLLMBrainRuntime = {
     // v0.19.2: buildBase takes the trim state + a meter, so the guard
     // below can rebuild the prompt progressively smaller and measure
     // every piece it assembled (memory chars get the hot factor).
+    // v0.20 frozen prompt (prove-it Dec 2): the system message is now the
+    // FROZEN prefix only (base + tool block, byte-stable across turns), and
+    // the DYNAMIC parts ride appended to the user message (frozen-user shape
+    // — the only shippable shape on WebLLM 0.2.82, which throws on a second
+    // system message). Measured: 13,925 -> 5,941 prefill tokens over 10 turns.
+    // buildFrozenSystem + buildDynamicBlock are byte-identical to
+    // buildSystemPrompt + the name/voice suffix when concatenated
+    // (test-ship-frozenprompt.js asserts this); only the placement changes.
     const buildBase = (t, trim, meter) => {
-      let sb = buildSystemPrompt(request.memories, request.toolProtocol === true, t, trim, meter);
-      // v0.13 (live-chat v2): the name reinforcement is cheap and always true;
-      // voice turns additionally get the spoken-reply style rules.
-      try {
-        if (window.ZenoLiveChat2){
-          sb += "\n\n" + window.ZenoLiveChat2.NAME_REINFORCE;
-          if (request.voice) sb += "\n\n" + window.ZenoLiveChat2.VOICE_STYLE;
-        }
-      } catch(e){}
-      return sb;
+      const frozen = buildFrozenSystem(request.toolProtocol === true, t, trim);
+      const dynamic = buildDynamicBlock(request.memories, trim, meter, request.voice);
+      return { frozen, dynamic };
     };
-    let systemBase = buildBase(tier);
+    let frozenBase = "", dynamicBlock = "";
+    ({ frozen: frozenBase, dynamic: dynamicBlock } = buildBase(tier));
     let history = [];
     for (const m of request.conversation){
       history.push({ role: m.role === "zeno" ? "assistant" : "user", content: m.text });
@@ -1231,9 +1235,14 @@ const WebLLMBrainRuntime = {
       let fitted = false;
       for (;;){
         const meter = {};
-        systemBase = buildBase(tier, trim, meter);
+        ({ frozen: frozenBase, dynamic: dynamicBlock } = buildBase(tier, trim, meter));
         const histNow = history.slice(trim.historyDrop);
-        const messages = [{ role: "system", content: systemBase }, ...histNow, userMsg];
+        // v0.20: fit is measured on the SYNTHETIC assembly (system = frozen
+        // + dynamic, plain user message) — exactly what the old code measured.
+        // The dynamic text is measured at the hot memory factor here, so the
+        // hard-cap guarantee is unchanged: the real assembly (frozen system,
+        // dynamic inside the user message) always measures less or equal.
+        const messages = [{ role: "system", content: frozenBase + dynamicBlock }, ...histNow, userMsg];
         const est = PB.measureMessages(messages, tier, meter);
         if (PB.fitsSoft(tier, est, reserve)){ history = histNow; fitted = true; break; }
         if (!escalated && PB.checkBudget(tier, est) === "escalate"){
@@ -1257,13 +1266,24 @@ const WebLLMBrainRuntime = {
       }
       if (!fitted) throw PB.makeTooLongError();
     }
+    // v0.20: the user message actually sent — the dynamic block rides here,
+    // in the sandbox's exact measured wrapper; empty on stable turns (then
+    // the prefill is only the new text). The learn-appended block (if any)
+    // already rides inside request.text, before this wrapper.
+    const userMsgNow = dynamicBlock
+      ? { role: "user", content: request.text + "\n\n[Context that changed since the conversation started:" + dynamicBlock + "]" }
+      : userMsg;
     await ensureBrain(tier);
     const streaming = typeof request.onToken === "function";
 
     const attempt = async (tempBoost, varietyNote, attemptNumber) => {
+      // v0.20: the variety note still rides on the system on retry turns, as
+      // before — it changes the system that turn, so that turn re-prefills
+      // fully, exactly like today. Retries are rare; the frozen win holds
+      // for every first attempt.
       const messages = [
-        { role: "system", content: varietyNote ? systemBase + "\n\n" + varietyNote : systemBase },
-        ...history, userMsg
+        { role: "system", content: varietyNote ? frozenBase + "\n\n" + varietyNote : frozenBase },
+        ...history, userMsgNow
       ];
       if (request.onAttemptStart) request.onAttemptStart(attemptNumber);
       return streaming
@@ -1388,6 +1408,86 @@ function buildSystemPrompt(memories, withTools, tier, trim, meter){
   if (ZenoSettings.loyalOpposition){
     prompt += "\n\n" + LOYAL_OPPOSITION_PROMPT;
   }
+  return prompt;
+}
+
+/* v0.20 frozen prompt — the two halves of buildSystemPrompt (prove-it Dec 2).
+   buildFrozenSystem: BASE + tool block. Constant for the whole conversation
+   unless the tier changes (the tool block is tier-scoped) or the trim
+   ladder's last rung (shortTools) swaps the protocol for the LEARN line —
+   either way the caller rebuilds it every round, never caches it across
+   turns, and a tier change already reloads the engine (resetting the chat).
+   buildDynamicBlock: everything that genuinely changes turn to turn, in the
+   EXACT order buildSystemPrompt emits it (memory block, callback block,
+   emotion line, loyal opposition, name reinforce, voice style), so frozen +
+   dynamic is byte-identical to the old full system prompt.
+   These duplicate buildSystemPrompt's pieces on purpose: buildSystemPrompt
+   stays self-contained (headless suites extract it by source text), and
+   test-ship-frozenprompt.js asserts the concatenation stays byte-identical.
+   Do not edit one without running that test. */
+function buildFrozenSystem(withTools, tier, trim){
+  trim = trim || {};
+  let prompt = BASE_SYSTEM_PROMPT;
+  // Same tier logic as buildSystemPrompt: Fast gets one LEARN line; Medium/
+  // Slow keep the full protocol; the trim ladder's last resort (shortTools)
+  // swaps ANY tier's full protocol for the LEARN line.
+  if (withTools) prompt += "\n\n" + (trim.shortTools && window.ZenoPromptBudget
+    ? window.ZenoPromptBudget.FAST_LEARN_LINE
+    : (window.ZenoPromptBudget
+      ? window.ZenoPromptBudget.toolBlockForTier(tier || "medium", TOOL_PROTOCOL)
+      : TOOL_PROTOCOL));
+  return prompt;
+}
+
+function buildDynamicBlock(memories, trim, meter, voice){
+  trim = trim || {};
+  let prompt = "";
+  const factsAll = MemoryStore.userFacts();
+  const relAll = (memories || []).filter(m => !factsAll.some(f => f.id === m.id));
+  if (meter){ meter.factCount = factsAll.length; meter.relCount = relAll.length; meter.memChars = 0; }
+  const facts = dropOldestByDate(factsAll, trim.factDrop || 0);
+  const rel = dropOldestByDate(relAll, trim.relDrop || 0);
+  const fmt = m => "- (" + memoryDateLabel(m.createdAt) + ") " + m.text;
+  const lines = [...facts, ...rel].map(fmt);
+  if (lines.length){
+    const block = "\n\nThings you remember about Andrew and past conversation:\n" + lines.join("\n") +
+      "\nWeave these in naturally when relevant — a quick callback beats a formal recitation. " +
+      "Never claim memories you do not have.";
+    if (meter) meter.memChars += block.length;
+    prompt += block;
+  }
+  // Natural callbacks: at most two, only if the moment fits — never a list.
+  // (v0.19.2: the trim ladder can drop this block before any memories.)
+  if (!trim.dropCallbacks){
+    const used = new Set([...facts, ...rel].map(m => m.id));
+    const cbs = callbackCandidates([...used]);
+    if (cbs.length){
+      const block = "\n\nIf the conversation naturally invites it (and only then), you may callback one of these " +
+        "in one short line, in your own words — never as a list, never forced:\n" + cbs.map(fmt).join("\n");
+      if (meter) meter.memChars += block.length;
+      prompt += block;
+    }
+  }
+  // Emotion engine: simulated mood colors WORDS via the prompt, never voice rate.
+  // (v0.19.2: the trim ladder can drop this line before any memories.)
+  if (!trim.dropEmotion && window.ZenoEmotion){
+    prompt += "\n\n" + window.ZenoEmotion.promptLine();
+  }
+  if (ZenoSettings.loyalOpposition){
+    prompt += "\n\n" + LOYAL_OPPOSITION_PROMPT;
+  }
+  // v0.13 (live-chat v2): the name reinforcement is cheap and always true;
+  // voice turns additionally get the spoken-reply style rules. These ride at
+  // the END of the dynamic block so frozen + dynamic stays byte-identical
+  // to the old build (prove-it order fix: loyal-opposition + name-reinforce
+  // must sit after the emotion line, exactly as buildSystemPrompt emitted
+  // them before buildBase appended them).
+  try {
+    if (window.ZenoLiveChat2){
+      prompt += "\n\n" + window.ZenoLiveChat2.NAME_REINFORCE;
+      if (voice) prompt += "\n\n" + window.ZenoLiveChat2.VOICE_STYLE;
+    }
+  } catch(e){}
   return prompt;
 }
 
@@ -5077,7 +5177,7 @@ setInterval(() => {
 window.__ZenoTest = {
   ZenoPrime, MemoryStore, WebLLMBrainRuntime, RepeatGuard, ZenoTools, ZenoVoice, ZenoBrowser, BrainRouter,
   ReminderStore, NoteStore, GoalStore, ZenoSettings, handleToolAction,
-  buildSystemPrompt, GEN_OPTS, BASE_SYSTEM_PROMPT, VARIETY_RETRY_NOTE,
+  buildSystemPrompt, buildFrozenSystem, buildDynamicBlock, GEN_OPTS, BASE_SYSTEM_PROMPT, VARIETY_RETRY_NOTE,
   memoryDateLabel, recallIntent, captureMemoryCues, toSecondPerson,
   parseDuration, describeDuration, checkReminders, handleToolAction,
   add, showTyping, hideTyping, trackScroll, ensureBrain,

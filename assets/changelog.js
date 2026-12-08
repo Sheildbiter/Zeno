@@ -7,7 +7,7 @@
  */
 "use strict";
 
-const ZENO_VERSION = "0.19.2";
+const ZENO_VERSION = "0.20.0";
 
 const ZENO_CHANGELOG = [
   {
@@ -330,6 +330,19 @@ const ZENO_CHANGELOG = [
       "Learned tools answer instantly by name or trigger — no brain warmup, works even if my brain is down",
       "Prompt guard with calibrated token counting: trims oldest-first and answers instead of throwing raw errors",
       "Plain-words brain errors with the actual fix steps"
+    ]
+  }
+  , {
+    version: "0.20.0",
+    date: "2026-12-08",
+    headline: "My Slow brain got smaller and sharper, and I stopped re-reading my instructions every turn",
+    whatsNew: [
+      "My Slow brain switched from the 3B model to the smaller Qwen3 1.7B — it actually uses its tools better (in testing it called the right tool 17 times out of 18, vs 9 for the bigger one), and it takes about 1 GB less space on your iPad. First time you ask something hard after this update, the new Slow brain downloads once (about 1 GB) — after that it works offline like the rest.",
+      "I stopped re-reading my full instructions on every turn. The parts that never change stay loaded, and only what's new — memories, mood, callbacks — rides along with your message. Replies start faster, especially in long chats."
+    ],
+    abilities: [
+      "Sharper Slow brain (Qwen3 1.7B) with better tool use and about 1 GB less storage",
+      "Faster replies in long chats: unchanged instructions stay cached between turns"
     ]
   }
 ];
