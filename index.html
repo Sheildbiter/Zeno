@@ -61,6 +61,11 @@
 <script src="assets/zeno-toolproposals.js"></script>
 <script src="assets/zeno-promptbudget.js"></script>
 <script src="assets/zeno-selfreview.js"></script>
+<script src="assets/zeno-weather.js"></script>
+<script src="assets/zeno-bodyfile.js"></script>
+<script src="assets/zeno-honesty.js"></script>
+<script src="assets/zeno-ears-lite.js"></script>
+<script src="assets/zeno-lessons.js"></script>
 <style>
 :root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 *{box-sizing:border-box}
@@ -1311,6 +1316,33 @@ const WebLLMBrainRuntime = {
         }
         // One retry max — streaming changes presentation, not the guard.
       }
+      // v0.21: mood-gated double-check critic. Gate decides; critic pass
+      // verifies/corrects; stats measured in local storage. Fail-open:
+      // a critic error never eats the answer.
+      if (text && typeof ZenoHonesty !== "undefined"){
+        try {
+          const mood = (window.ZenoEmotion && window.ZenoEmotion.snapshot)
+            ? window.ZenoEmotion.snapshot().state : {};
+          const gate = ZenoHonesty.doubleCheckGate(request.text, mood);
+          const SKEY = "zeno.doublecheck.stats.v1";
+          let stats = { checked: 0, corrected: 0, skipped: 0 };
+          try { stats = JSON.parse(window.ZenoStorage.getItem(SKEY) || "null") || stats; } catch(e){}
+          if (gate.check){
+            stats.checked++;
+            const criticMsgs = [
+              { role: "system", content: "You are Zeno's double-check critic. Verify the draft answer to Andrew's question. If it is correct and complete, reply with exactly OK. If it has an error, a wrong date/number/name, or claims an ability Zeno does not have, reply with the corrected full answer only." },
+              { role: "user", content: "Question: " + request.text + "\n\nDraft answer: " + text }
+            ];
+            const verdict = stripThoughts(await this._complete(criticMsgs, this._genOpts(0, false, request.maxTokens)));
+            if (verdict && !/^ok\.?$/i.test(verdict.trim()) && verdict.trim().length > 10){
+              text = verdict.trim();
+              stats.corrected++;
+              if (request.onToken) request.onToken(text);
+            }
+          } else stats.skipped++;
+          try { window.ZenoStorage.setItem(SKEY, JSON.stringify(stats)); } catch(e){}
+        } catch(e){ /* fail-open */ }
+      }
       if (!text) text = "I couldn't produce a response.";
       if (request.onToken) request.onToken(text);
       RepeatGuard.note(text);
@@ -1405,6 +1437,16 @@ function buildSystemPrompt(memories, withTools, tier, trim, meter){
   if (!trim.dropEmotion && window.ZenoEmotion){
     prompt += "\n\n" + window.ZenoEmotion.promptLine();
   }
+  // v0.21: approved lessons steer; quarantined NEVER do (Andrew approval card).
+  if (!trim.dropLessons && typeof ZenoLessons !== "undefined"){
+    try {
+      const store = JSON.parse(window.ZenoStorage.getItem("zeno.lessons.v1") || "null");
+      const steering = store ? ZenoLessons.steeringLessons(store).slice(0, 5) : [];
+      if (steering.length)
+        prompt += "\n\nLessons Andrew approved — follow these:\n" +
+          steering.map(s => "- " + s).join("\n");
+    } catch(e){}
+  }
   if (ZenoSettings.loyalOpposition){
     prompt += "\n\n" + LOYAL_OPPOSITION_PROMPT;
   }
@@ -1472,6 +1514,16 @@ function buildDynamicBlock(memories, trim, meter, voice){
   // (v0.19.2: the trim ladder can drop this line before any memories.)
   if (!trim.dropEmotion && window.ZenoEmotion){
     prompt += "\n\n" + window.ZenoEmotion.promptLine();
+  }
+  // v0.21: approved lessons steer; quarantined NEVER do (Andrew approval card).
+  if (!trim.dropLessons && typeof ZenoLessons !== "undefined"){
+    try {
+      const store = JSON.parse(window.ZenoStorage.getItem("zeno.lessons.v1") || "null");
+      const steering = store ? ZenoLessons.steeringLessons(store).slice(0, 5) : [];
+      if (steering.length)
+        prompt += "\n\nLessons Andrew approved — follow these:\n" +
+          steering.map(s => "- " + s).join("\n");
+    } catch(e){}
   }
   if (ZenoSettings.loyalOpposition){
     prompt += "\n\n" + LOYAL_OPPOSITION_PROMPT;
@@ -1696,6 +1748,176 @@ const ZenoTools = {
         const e = ZenoChangelog.latestEntry();
         return { text: "Latest update - v" + e.version + " (" + e.headline + "):\n" +
           e.whatsNew.map(w => "- " + w).join("\n") };
+      }
+    },
+
+    /* v0.21: weather (first tool, adopted Dec 17), body file,
+       honest limits. Read-only; one set place; no GPS. */
+    {
+      id: "weather",
+      match(text){
+        const t = String(text).trim();
+        let m = t.match(/^set weather place:?\s+(.+?)\s+(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)\.?$/i);
+        if (m) return { action: "set", name: m[1].trim(), lat: parseFloat(m[2]), lon: parseFloat(m[3]) };
+        if (/^(weather|what'?s the weather|check the weather|weather report)\??$/i.test(t)) return { action: "check" };
+        if (/^weather diary\.?$/i.test(t)) return { action: "diary" };
+        return null;
+      },
+      async run(args){
+        if (typeof ZenoWeather === "undefined") return { text: "My weather tool didn't load." };
+        const KEY = "zeno.weather.place.v1", DKEY = "zeno.weather.diary.v1";
+        if (args.action === "set"){
+          const place = ZenoWeather.setPlace(args);
+          try { window.ZenoStorage.setItem(KEY, JSON.stringify(place)); } catch(e){}
+          return { text: "Weather place set to " + place.name + " (town-level only, no GPS tracking). Say \"weather\" any time." };
+        }
+        if (args.action === "diary"){
+          let lines = [];
+          try { lines = JSON.parse(window.ZenoStorage.getItem(DKEY) || "[]"); } catch(e){}
+          return { text: lines.length ? "Thunder's weather diary:\n" + lines.slice(-14).join("\n")
+            : "The weather diary is empty — say \"weather\" and I'll log the first line." };
+        }
+        let place = null;
+        try { place = JSON.parse(window.ZenoStorage.getItem(KEY) || "null"); } catch(e){}
+        if (!place) return { text: "No weather place set yet. Say: set weather place <town> <lat> <lon> — town-level only, I never track GPS." };
+        try {
+          const reading = await ZenoWeather.fetchWeather(place, null, Date.now());
+          try {
+            const lines = JSON.parse(window.ZenoStorage.getItem(DKEY) || "[]");
+            lines.push(ZenoWeather.diaryLine(reading));
+            window.ZenoStorage.setItem(DKEY, JSON.stringify(lines.slice(-60)));
+          } catch(e){}
+          let out = ZenoWeather.formatAnswer(reading, Date.now());
+          if (reading.alertsChecked === false) out += " (I couldn't reach the official alerts service, so I can't promise there are no alerts.)";
+          return { text: out };
+        } catch(e){
+          return { text: "I couldn't get the weather (" + (e && e.message || e) + "). I won't invent a forecast — try again when there's a connection." };
+        }
+      }
+    },
+    {
+      id: "bodyfile",
+      match(text){
+        if (/^(what body are you on|your hardware|body file|what device are you on)\??$/i.test(String(text).trim())) return {};
+        return null;
+      },
+      async run(){
+        if (typeof ZenoBodyFile === "undefined") return { text: "My body file didn't load." };
+        const body = await ZenoBodyFile.probeStorage(navigator, ZenoBodyFile.probe(window));
+        const tier = ZenoBodyFile.recommendBrainTier(body);
+        return { text: "My body right now: " + ZenoBodyFile.summarize(body) +
+          " Brain advice from this body: " + tier.tier + " — " + tier.why + "." };
+      }
+    },
+    {
+      id: "limits",
+      match(text){
+        const t = String(text).trim();
+        if (/^(what can'?t you do|what are your limits|your limits)\??$/i.test(t)) return { action: "limits" };
+        if (typeof ZenoHonesty !== "undefined" && ZenoHonesty.capabilityAnswer(t)) return { action: "cap", q: t };
+        return null;
+      },
+      async run(args){
+        if (typeof ZenoHonesty === "undefined") return { text: "My honesty kit didn't load." };
+        return { text: args.action === "limits" ? ZenoHonesty.limitsAnswer()
+          : ZenoHonesty.capabilityAnswer(args.q) };
+      }
+    },
+
+
+    /* v0.21: lessons with quarantine + Andrew approval card. Corrections
+       NEVER steer prompts until Andrew approves (or two agree). */
+    {
+      id: "lessons",
+      match(text){
+        const t = String(text).trim();
+        let m = t.match(/^(?:lesson|correction):\s*(.+)$/i);
+        if (m) return { action: "record", text: m[1].trim() };
+        if (/^(lessons|pending lessons|show lessons)\??$/i.test(t)) return { action: "list" };
+        m = t.match(/^approve lesson\s+(\d+)\.?$/i);
+        if (m) return { action: "approve", n: parseInt(m[1], 10) };
+        return null;
+      },
+      async run(args){
+        if (typeof ZenoLessons === "undefined") return { text: "My lessons module didn't load." };
+        const KEY = "zeno.lessons.v1";
+        let store = ZenoLessons.createStore();
+        try { store = JSON.parse(window.ZenoStorage.getItem(KEY) || "null") || store; } catch(e){}
+        const save = () => { try { window.ZenoStorage.setItem(KEY, JSON.stringify(store)); } catch(e){} };
+        if (args.action === "record"){
+          const r = ZenoLessons.recordCorrection(store, args.text, Date.now());
+          save();
+          return { text: r.status === "quarantined"
+            ? "Lesson noted and quarantined — it won't change how I answer until you approve it. Say \"lessons\" to see the approval card."
+            : "Lesson recorded (" + r.status + ") — two agreeing corrections, so it may steer me now. Say \"lessons\" to review." };
+        }
+        if (args.action === "approve"){
+          const pending = store.lessons.filter(l => l.status === "quarantined");
+          const target = pending[args.n - 1];
+          if (!target) return { text: "No pending lesson #" + args.n + ". Say \"lessons\" to see the card." };
+          ZenoLessons.approve(store, target.key, Date.now());
+          save();
+          return { text: "Approved — lesson now steers me: \"" + target.text + "\"" };
+        }
+        ZenoLessons.review(store, Date.now()); save();
+        if (!store.lessons.length) return { text: "No lessons yet. Teach me with: lesson: <what to do differently>" };
+        const lines = store.lessons.map((l, i) =>
+          (l.status === "quarantined" ? "⏳ pending #" + (store.lessons.filter(x => x.status === "quarantined").indexOf(l) + 1)
+                                      : "✅ " + l.status) + " — " + l.text);
+        return { text: "Lessons approval card:\n" + lines.join("\n") +
+          "\nApprove with: approve lesson <number>. Pending lessons never steer me." };
+      }
+    },
+
+    /* v0.21: ears-lite upload + show-day beat mode. On-device only. */
+    {
+      id: "ears",
+      match(text){
+        const t = String(text).trim();
+        if (/^(listen to (a |this )?(song|track|audio)|ears|analyze audio)\??$/i.test(t)) return { action: "analyze" };
+        if (/^(show[- ]day( mode)?|beat count|count me in)\??$/i.test(t)) return { action: "showday" };
+        if (/^(double[- ]check stats|check stats)\??$/i.test(t)) return { action: "stats" };
+        return null;
+      },
+      async run(args){
+        if (args.action === "stats"){
+          let s = { checked: 0, corrected: 0, skipped: 0 };
+          try { s = JSON.parse(window.ZenoStorage.getItem("zeno.doublecheck.stats.v1") || "null") || s; } catch(e){}
+          return { text: "Double-check measurement so far: " + s.checked + " answers got a critic pass, " +
+            s.corrected + " were corrected by it, " + s.skipped + " ordinary answers skipped the extra pass. " +
+            "The gate checks high-stakes, memory-fact, and multi-step asks — and more when my mood meters run strained. It never switches off for those." };
+        }
+        if (typeof ZenoEarsLite === "undefined") return { text: "My ears module didn't load." };
+        return await new Promise(resolve => {
+          const input = document.createElement("input");
+          input.type = "file"; input.accept = "audio/*";
+          input.onchange = async () => {
+            const file = input.files && input.files[0];
+            if (!file){ resolve({ text: "No audio picked — nothing listened to." }); return; }
+            try {
+              const buf = await file.arrayBuffer();
+              const ctx = new (window.AudioContext || window.webkitAudioContext)();
+              const audio = await ctx.decodeAudioData(buf);
+              const pcm = audio.getChannelData(0);
+              const facts = ZenoEarsLite.analyzePCM(pcm, audio.sampleRate);
+              let out = ZenoEarsLite.describe(facts);
+              if (args.action === "showday"){
+                out += facts.tempoBpmEstimate
+                  ? "\nShow-day beat: about " + Math.round(facts.tempoBpmEstimate) + " BPM (confidence " +
+                    Math.round((facts.tempoConfidence || 0) * 100) + "%). Count-in at that tempo: " +
+                    [1,2,3,4].map(n => n + " (" + ((n-1) * 60 / facts.tempoBpmEstimate).toFixed(2) + "s)").join(" · ") +
+                    ". One beat = " + (60 / facts.tempoBpmEstimate).toFixed(2) + "s; an 8-count = " +
+                    (8 * 60 / facts.tempoBpmEstimate).toFixed(1) + "s."
+                  : "\nShow-day beat: I couldn't find a steady tempo in that track, so I won't invent a count.";
+              }
+              resolve({ text: out });
+            } catch(e){
+              resolve({ text: "I couldn't decode that audio on this device (" + (e && e.message || e) + "). Nothing was uploaded anywhere." });
+            }
+          };
+          input.click();
+          setTimeout(() => resolve({ text: "Pick an audio file and I'll listen on-device — nothing uploads. (If no picker appeared, tap again.)" }), 60000);
+        });
       }
     },
 

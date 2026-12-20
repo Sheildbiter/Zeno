@@ -19,8 +19,8 @@
 // deletes OUR old zeno-* caches — WebLLM's model cache (different name) is
 // preserved across updates so the brain is never force-redownloaded.
 // v0.10: cache names bumped for the iterative image fix loop.
-const SHELL_CACHE = "zeno-shell-v0111";
-const RUNTIME_CACHE = "zeno-runtime-v0101-storage1";
+const SHELL_CACHE = "zeno-shell-v0210";
+const RUNTIME_CACHE = "zeno-runtime-v0210-storage1";
 
 self.addEventListener("install", event => {
   event.waitUntil(

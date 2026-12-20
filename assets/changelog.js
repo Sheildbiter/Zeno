@@ -7,7 +7,7 @@
  */
 "use strict";
 
-const ZENO_VERSION = "0.20.0";
+const ZENO_VERSION = "0.21.0";
 
 const ZENO_CHANGELOG = [
   {
@@ -343,6 +343,25 @@ const ZENO_CHANGELOG = [
     abilities: [
       "Sharper Slow brain (Qwen3 1.7B) with better tool use and about 1 GB less storage",
       "Faster replies in long chats: unchanged instructions stay cached between turns"
+    ]
+  },
+  {
+    version: "0.21.0",
+    date: "2026-12-20",
+    headline: "I got my first real tool — weather — plus a body file, honest limits, ears, and lessons you approve",
+    whatsNew: [
+      "Weather is my first tool: say \"set weather place <town> <lat> <lon>\" once (town-level only, I never track GPS), then \"weather\" any time. Official severe alerts relay as check-with-Mom-or-Dad, every check writes a line in Thunder's weather diary, and stale data is labeled — I never invent a forecast.",
+      "Ask \"what body are you on\" and I'll probe this device and say honestly what fits it. Ask \"what can't you do\" for my real limits, in plain words.",
+      "High-stakes, memory-fact, and multi-step answers now get a double-check critic pass before I send them — more often when my mood meters run strained. Say \"double-check stats\" to see the measurement.",
+      "Teach me with \"lesson: <what to do differently>\". Lessons sit quarantined on an approval card (say \"lessons\") and never steer me until you approve them.",
+      "Say \"listen to a song\" or \"show-day mode\" and pick an audio file: I measure loudness and tempo on-device (nothing uploads) and give a beat count-in. No lyrics, key, or chords — I say so."
+    ],
+    abilities: [
+      "Weather tool: one set town, no GPS, official alerts, Thunder weather diary",
+      "Body file: probe this device, honest upgrade-fit advice",
+      "Honest limits on demand, double-check critic on high-stakes answers",
+      "Lessons you approve before they steer me",
+      "Ears-lite: on-device tempo/loudness facts and show-day beat count"
     ]
   }
 ];
