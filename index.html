@@ -420,7 +420,7 @@ window.ZenoSignatureVoiceClips = [
   { match: /^(?=.{0,120}$)[\s\S]*?\bi (don't|do not) know\b/i, src: "assets/zeno-voice-twenty-dontknow.mp3" },
 ];
 </script>
-<script src="assets/webllm-0.2.82.iife.js"></script>
+<!-- WebLLM runtime (5.8 MB) loads lazily on Initialize Brain (Dec 23 lazy slice); SW precaches it, so activation is local. -->
 <script>
 /* ============================================================
    Zeno Brain
@@ -738,13 +738,42 @@ const ZenoNet = {
 };
 
 // The private artifact renderer requires classic scripts. The exact pinned
-// WebLLM 0.2.82 build is self-hosted above and exposes window.webllm.
+// WebLLM 0.2.82 build is self-hosted and exposes window.webllm; it is
+// injected on first Initialize tap (Dec 23), not parsed at page startup.
+let webllmLoadPromise = null;
 async function loadWebLLM(){
   if (webllm) return webllm;
-  progress.textContent = "Loading local AI runtime…";
-  if (!window.webllm) throw new Error("The pinned WebLLM 0.2.82 runtime did not load.");
-  webllm = window.webllm;
+  if (window.webllm){ webllm = window.webllm; return webllm; }
+  if (!webllmLoadPromise){
+    progress.textContent = "Loading local AI runtime…";
+    webllmLoadPromise = new Promise((resolve, reject) => {
+      const el = document.createElement("script");
+      el.src = WEBLLM_URL;
+      el.onload = () => window.webllm ? resolve(window.webllm)
+        : reject(new Error("The pinned WebLLM 0.2.82 runtime did not load."));
+      el.onerror = () => reject(new Error("The pinned WebLLM 0.2.82 runtime did not load."));
+      document.head.appendChild(el);
+    }).catch(err => { webllmLoadPromise = null; throw err; });
+  }
+  webllm = await webllmLoadPromise;
   return webllm;
+}
+
+// Dec 23 emoji guard: emoji can crash the small brain's tokenizer/GPU path
+// on iPad. Strip pictographs (plus ZWJ/variation/skin-tone/keycap joiners)
+// from what the BRAIN sees only — Andrew's displayed/stored text is untouched.
+function stripEmojiForBrain(text){
+  if (typeof text !== "string") return text;
+  const cleaned = text
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+  return cleaned || (text.trim() ? "[emoji]" : text);
+}
+function sanitizeMessagesForBrain(messages){
+  if (!Array.isArray(messages)) return messages;
+  return messages.map(m => (m && typeof m.content === "string")
+    ? Object.assign({}, m, { content: stripEmojiForBrain(m.content) }) : m);
 }
 
 /* ============================================================
@@ -1144,12 +1173,14 @@ const WebLLMBrainRuntime = {
   },
 
   async _complete(messages, opts){
+    messages = sanitizeMessagesForBrain(messages);
     this._assertFits(messages);
     const reply = await engine.chat.completions.create(Object.assign({ messages }, opts));
     return reply?.choices?.[0]?.message?.content || "";
   },
 
   async _streamComplete(messages, opts, onToken){
+    messages = sanitizeMessagesForBrain(messages);
     this._assertFits(messages);
     const stream = await engine.chat.completions.create(Object.assign({ messages, stream: true }, opts));
     let raw = "";
