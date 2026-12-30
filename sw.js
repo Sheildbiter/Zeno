@@ -19,13 +19,13 @@
 // deletes OUR old zeno-* caches — WebLLM's model cache (different name) is
 // preserved across updates so the brain is never force-redownloaded.
 // v0.10: cache names bumped for the iterative image fix loop.
-const SHELL_CACHE = "zeno-shell-v0210";
+const SHELL_CACHE = "zeno-shell-v0211"; // Dec 30: Zeno avatar (assets/avatar-data.js precached, works offline)
 const RUNTIME_CACHE = "zeno-runtime-v0210-storage1";
 
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then(c => c.addAll(["./", "./index.html", "./assets/webllm-0.2.82.iife.js", "./assets/emotion-engine.js", "./assets/changelog.js", "./assets/manifest.json", "./assets/zeno-icon-192.png", "./assets/zeno-icon-512.png"]))
+      .then(c => c.addAll(["./", "./index.html", "./assets/webllm-0.2.82.iife.js", "./assets/emotion-engine.js", "./assets/changelog.js", "./assets/manifest.json", "./assets/zeno-icon-192.png", "./assets/zeno-icon-512.png", "./assets/avatar-data.js"]))
       .then(() => self.skipWaiting())
   );
 });

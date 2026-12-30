@@ -49,6 +49,7 @@
 </script>
 <script src="assets/emotion-engine.js"></script>
 <script src="assets/changelog.js"></script>
+<script defer src="assets/avatar-data.js"></script>
 <script src="assets/thunder-lexicon.js"></script>
 <script src="assets/zeno-eyes.js"></script>
 <script src="assets/zeno-builder.js"></script>
@@ -203,11 +204,12 @@ button:disabled{opacity:.5}
 #voiceAutoChk{width:18px;height:18px}
 /* ---- realtime voice orb (v0.8) ---- */
 #voiceStage{display:grid;place-items:center;padding:12px 12px 18px;text-align:center}
-#voiceOrb{--orb:#4ade80;position:relative;width:138px;height:138px;margin:0;border:0;border-radius:50%;padding:0;cursor:pointer;background:transparent;color:#eef7ff;isolation:isolate;touch-action:manipulation}
+#voiceOrb{--orb:#4ade80;position:relative;width:196px;height:196px;margin:0;border:0;border-radius:50%;padding:0;cursor:pointer;background:transparent;color:#eef7ff;isolation:isolate;touch-action:manipulation}
 #voiceOrb::before,#voiceOrb::after{content:"";position:absolute;inset:13px;border-radius:50%;background:var(--orb);opacity:.18;z-index:-1}
 #voiceOrb::after{inset:0;opacity:.1}
 #voiceOrb .orb-core{position:absolute;inset:25px;border-radius:50%;background:var(--orb);background:radial-gradient(circle at 34% 28%,#fff 0 3%,color-mix(in srgb,var(--orb) 68%,white) 14%,var(--orb) 50%,color-mix(in srgb,var(--orb) 55%,black) 100%);box-shadow:inset -12px -14px 28px #0019,inset 9px 8px 18px #fff5,0 0 36px var(--orb);transition:background .24s ease,box-shadow .24s ease}
-#voiceOrb .orb-ripple{position:absolute;inset:13px;border:1px solid var(--orb);border-radius:50%;opacity:0}
+#voiceOrb .orb-ripple{position:absolute;inset:13px;border:1px solid var(--orb);border-radius:50%;opacity:0;z-index:2;pointer-events:none}
+#voiceOrb .zeno-avatar{position:absolute;inset:10px;width:calc(100% - 20px);height:calc(100% - 20px);border-radius:50%;object-fit:cover;z-index:1;pointer-events:none;background:#fff;box-shadow:0 0 0 3px var(--orb),0 0 36px var(--orb);transition:box-shadow .24s ease}
 #voiceOrb[data-state="ready"]{--orb:#4ade80}
 #voiceOrb[data-state="listening"]{--orb:#22d3ee}
 #voiceOrb[data-state="thinking"]{--orb:#f3b94f}
@@ -253,7 +255,7 @@ button:disabled{opacity:.5}
   .sendrow{flex-wrap:wrap}
   .sendrow #send{min-width:45%}
   #voiceStage{padding:8px 8px 16px}
-  #voiceOrb{width:122px;height:122px}
+  #voiceOrb{width:176px;height:176px}
   #voiceOrb .orb-core{inset:22px}
 }
 @media (prefers-reduced-motion: reduce){
@@ -283,7 +285,7 @@ button:disabled{opacity:.5}
   </div>
   <div id="msgWrap">
   <div id="messages">
-    <div class="msg zeno">Zeno is ready. I wake my own brain up when you open me — no tap needed. I’ll automatically choose a fast, medium, or slow local brain for each message; each one downloads only the first time it’s used (while you’re online), then stays cached on this iPad and works with no Wi-Fi. Tap the orb for voice mode, or type <b>/imagine a black dragon at sunset</b> — I’ll art-direct your idea before Flux draws it, then you can tap <b>Fix it</b> and tell me what to change.<button class="speakbtn" title="Read aloud">🔊</button></div>
+    <div class="msg zeno">Zeno is ready. I wake my own brain up when you open me — no tap needed. I’ll automatically choose a fast, medium, or slow local brain for each message; each one downloads only the first time it’s used (while you’re online), then stays cached on this iPad and works with no Wi-Fi. Tap Zeno for voice mode, or type <b>/imagine a black dragon at sunset</b> — I’ll art-direct your idea before Flux draws it, then you can tap <b>Fix it</b> and tell me what to change.<button class="speakbtn" title="Read aloud">🔊</button></div>
   </div>
   <button id="jumpLatest" title="Jump to latest message">↓ latest</button>
   </div>
@@ -311,9 +313,10 @@ button:disabled{opacity:.5}
       <button id="voiceOrb" type="button" data-state="ready" aria-label="Start talking to Zeno" title="Tap to talk to Zeno">
         <span class="orb-ripple" aria-hidden="true"></span>
         <span class="orb-core" aria-hidden="true"></span>
+        <video id="zenoAvatar" class="zeno-avatar" muted loop playsinline autoplay preload="auto" aria-hidden="true"></video>
       </button>
       <div id="voiceState">Ready</div>
-      <div id="voiceHint">Tap the orb to talk. Tap again when you’re finished.</div>
+      <div id="voiceHint">Tap Zeno to talk. Tap again when you’re finished.</div>
     </div>
     <textarea id="input" placeholder="Ask Zeno something…" disabled></textarea>
     <div class="sendrow">
@@ -4056,13 +4059,44 @@ const ZenoVoice = {
     this.updateNote();
     this._listenForAudioRouteChanges();
     this._renderMic();
-    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap orb to hear my last reply");
+    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap Zeno to hear my last reply");
+  },
+
+  _avatarUrls: {},
+  _avatarFor(state){
+    // Zeno's face (Andrew Dec 30): idle / working / making animations.
+    // Assets arrive as base64 (assets/avatar-data.js) -> Blob URLs, cached.
+    // Any failure just leaves the poster / orb-core showing underneath.
+    try {
+      const v = $("zenoAvatar"); if (!v) return;
+      const A = window.ZENO_AVATAR;
+      if (!A) { // data script still loading: retry once it lands
+        if (!this._avatarWait){ this._avatarWait = true;
+          setTimeout(() => { this._avatarWait = false; this._avatarFor($("voiceOrb")?.dataset.state || "ready"); }, 600); }
+        return;
+      }
+      if (!v.poster && A.zeno) v.poster = "data:image/webp;base64," + A.zeno;
+      const name = { ready:"idle", listening:"idle", thinking:"working",
+                     speaking:"making", error:"idle" }[state] || "idle";
+      if (this._avatarNow === name) { v.play?.().catch(()=>{}); return; }
+      if (!this._avatarUrls[name] && A[name]){
+        const bin = atob(A[name]), bytes = new Uint8Array(bin.length);
+        for (let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+        this._avatarUrls[name] = URL.createObjectURL(new Blob([bytes], {type:"video/mp4"}));
+      }
+      if (this._avatarUrls[name]){
+        this._avatarNow = name;
+        v.src = this._avatarUrls[name];
+        v.play?.().catch(()=>{});
+      }
+    } catch(e){}
   },
 
   _setState(state, message){
     const orb = $("voiceOrb"), label = $("voiceState"), hint = $("voiceHint");
     if (orb){
       orb.dataset.state = state;
+      this._avatarFor(state);
       const names = { ready: "Ready", listening: "Listening", thinking: "Thinking", speaking: "Zeno speaking", error: "Voice error" };
       orb.setAttribute("aria-label", names[state] || state);
       orb.title = this.inputSupported ? "Tap to talk to Zeno" : "Tap to hear Zeno's last reply";
@@ -4071,9 +4105,9 @@ const ZenoVoice = {
     if (hint){
       if (state === "listening") hint.textContent = "Keep talking — Zeno waits a beat after you stop.";
       else if (state === "thinking") hint.textContent = "Your turn is complete. Zeno is working on the reply.";
-      else if (state === "speaking") hint.textContent = this.inputSupported ? "Tap the orb to interrupt and speak." : "Tap the orb to stop.";
+      else if (state === "speaking") hint.textContent = this.inputSupported ? "Tap Zeno to interrupt and speak." : "Tap Zeno to stop.";
       else if (state === "error") hint.textContent = "You can still type your message below.";
-      else hint.textContent = this.inputSupported ? "Tap the orb to talk. Tap again when you’re finished." : "Voice input isn't available here. Type below; tap the orb to hear my last reply.";
+      else hint.textContent = this.inputSupported ? "Tap Zeno to talk. Tap again when you’re finished." : "Voice input isn't available here. Type below; tap Zeno to hear my last reply.";
     }
   },
 
@@ -4156,7 +4190,7 @@ const ZenoVoice = {
     try { if (rec) rec.abort(); } catch(e){}
     this._renderMic();
     this._setState("ready", "Audio route changed");
-    setStatus("AirPods/audio route changed — tap the orb to keep talking.");
+    setStatus("AirPods/audio route changed — tap Zeno to keep talking.");
   },
 
   /* ---- mic: hold-to-talk + tap-to-talk ---- */
@@ -4367,7 +4401,7 @@ const ZenoVoice = {
     this._speaking = false;
     const logo = document.querySelector(".logo");
     if (logo) logo.classList.remove("speaking");
-    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap orb to hear my last reply");
+    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap Zeno to hear my last reply");
     /* v0.12: conversation-mode loop hook (no-op unless ZenoConverse is active). */
     try { if (window.ZenoConverse) window.ZenoConverse.onSpeechDone(); } catch(e){}
   },
@@ -4412,7 +4446,7 @@ const ZenoVoice = {
    * generate() feeds cumulative streamed text through feedStream();
    * complete sentences are spoken as they arrive instead of waiting for
    * the whole reply — first spoken word in ~1s. Per-sentence barge-in:
-   * tap the orb (stop()) and the unspoken queue is dropped instantly. */
+   * tap Zeno (stop()) and the unspoken queue is dropped instantly. */
   _sqReset(){
     this._sq = [];
     this._sqSpeaking = false;
@@ -4505,7 +4539,7 @@ const ZenoVoice = {
     this._speaking = false;
     const logo = document.querySelector(".logo");
     if (logo) logo.classList.remove("speaking");
-    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap orb to hear my last reply");
+    this._setState("ready", this.inputSupported ? "Ready" : "Type to talk · tap Zeno to hear my last reply");
   },
 
   // Speak a chat bubble's text (timestamp/note/buttons stripped).
