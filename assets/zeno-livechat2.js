@@ -137,6 +137,7 @@
   function createChunker(){
     var buf = "";
     var seen = ""; // full cumulative text consumed so far
+    var emitted = 0; // Dec 30: first chunk goes out early (see push)
     return {
       // Feed the CUMULATIVE streamed text (WebLLM onToken sends it all).
       // Returns an array of complete, speakable sentences.
@@ -145,7 +146,7 @@
         if (full.length < seen.length || full.slice(0, seen.length) !== seen){
           // Stream restarted or replaced mid-flight (e.g. the
           // anti-repetition retry regenerates a different reply).
-          seen = ""; buf = "";
+          seen = ""; buf = ""; emitted = 0;
         }
         buf += full.slice(seen.length);
         seen = full;
@@ -155,7 +156,25 @@
           var end = m.index + m[0].length;
           var sentence = buf.slice(0, end).trim();
           buf = buf.slice(end);
-          if (sentence.length >= 2) out.push(sentence);
+          if (sentence.length >= 2) { out.push(sentence); emitted++; }
+        }
+        // Dec 30 voice-fast: don't wait for a full first sentence. Once
+        // ~55 chars of the opening are in, speak up to the last clause
+        // break (or word break) so Zeno starts talking while the rest
+        // generates. Later chunks keep normal sentence boundaries.
+        if (emitted === 0 && buf.length >= 55){
+          var cut = -1;
+          var clause = buf.slice(0, 90).match(/^.*[,;:—–-]\s/);
+          if (clause && clause[0].length >= 35) cut = clause[0].length;
+          else {
+            var sp = buf.lastIndexOf(" ", 80);
+            if (sp >= 35) cut = sp + 1;
+          }
+          if (cut > 0){
+            var first = buf.slice(0, cut).trim();
+            buf = buf.slice(cut);
+            if (first.length >= 2) { out.push(first); emitted++; }
+          }
         }
         // Safety: never let an unsplittable buffer grow forever (a model
         // mid-ramble). Flush long buffers as-is.
@@ -178,10 +197,16 @@
      3. PAUSE TOLERANCE — config + helpers
      ============================================================ */
   var PAUSE = {
-    // Tap-to-talk single shots: still snappy.
-    single:   { silenceMs: 9000,  graceMs: 800 },
+    // Dec 30 voice-fast (Andrew: speak, then Zeno answers shortly after):
+    // silenceMs runs from the LAST interim result, so 9s/20s meant Zeno sat
+    // silent for seconds after Andrew finished whenever iOS didn't end
+    // recognition itself. 2.8s/5s still leaves room to pause mid-thought
+    // (carry-over + tap-to-continue unchanged); grace after recognition
+    // ends drops to 0.6s/1.2s. The no-speech-yet wait stays long in
+    // index.html, so tapping then gathering thoughts isn't cut off.
+    single:   { silenceMs: 2800,  graceMs: 600 },
     // Conversation mode: thinking out loud stays one turn.
-    converse: { silenceMs: 20000, graceMs: 2500 }
+    converse: { silenceMs: 5000, graceMs: 1200 }
   };
 
   function pauseConfig(converseActive){
@@ -209,7 +234,7 @@
     PAUSE: PAUSE,
     VOICE_STYLE: VOICE_STYLE,
     NAME_REINFORCE: NAME_REINFORCE,
-    VERSION: "livechat2-20261014"
+    VERSION: "livechat2-20261230-voicefast"
   };
 
   root.ZenoLiveChat2 = api;
