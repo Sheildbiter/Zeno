@@ -1106,7 +1106,8 @@ function isTokenizerGlitch(err){
   // Safari drops the WebGPU device under memory pressure, killing the engine
   // even though the UI still shows it as ready. The existing one-shot
   // recovery (_recoverEngine + retry) handles this correctly once recognized.
-  return /deleted object/i.test(m) || /tokenizer/i.test(m) || /disposed/i.test(m);
+  return /deleted object/i.test(m) || /tokenizer/i.test(m) || /disposed/i.test(m) ||
+    /device.{0,20}lost|lost.{0,20}device|external instance|gpudevice|out of memory|allocation failed/i.test(m);
 }
 
 /* ============================================================
@@ -1132,7 +1133,9 @@ function friendlyBrainError(err){
         "That message was too long for my current brain — that's on my end, not yours. " +
         "Try Clear chat to shrink what I'm holding onto, or ask me in two parts."
     };
-  if (!navigator.gpu || /webgpu|compatible gpu|adapter|requestdevice/i.test(msg))
+  if (err && err.code === "ZENO_BRAIN_RECOVERY_FAILED")
+    return { status: "Brain couldn't restart", text: msg };
+  if (!navigator.gpu || /webgpu|compatible gpu|adapter|requestdevice|device.{0,20}lost|external instance/i.test(msg))
     return {
       status: "Brain couldn't start",
       text: "Zeno's brain runs on this iPad's graphics chip, and Safari couldn't reach it right " +
@@ -1388,11 +1391,21 @@ const WebLLMBrainRuntime = {
       // Anything else — or a second failure — surfaces honestly below.
       if (!isTokenizerGlitch(err) || request._zenoTokenizerRecovered) throw err;
       request._zenoTokenizerRecovered = true;
-      const honest = "My brain's word-reader glitched — tap \u201cInitialize Brain\u201d and try your message again.";
-      try { await this._recoverEngine(); }
-      catch (recErr) { throw new Error(honest); }
+      const honest = "My brain glitched and couldn't restart itself — tap \u201cInitialize Brain\u201d, wait for the ready message, then try again. If it keeps happening, Clear chat, then Initialize.";
+      const fail = () => { const e = new Error(honest); e.code = "ZENO_BRAIN_RECOVERY_FAILED"; return e; };
+      // Safari may not release the GPU device instantly after unload:
+      // back off, retry, then fall back to the tiny Fast brain.
+      let recovered = false;
+      for (const waitMs of [0, 1500, 4000]){
+        if (waitMs) await new Promise(r => setTimeout(r, waitMs));
+        try { await this._recoverEngine(); recovered = true; break; } catch (e){}
+      }
+      if (!recovered){
+        try { await ensureBrain("fast"); recovered = true; } catch (e){}
+      }
+      if (!recovered) throw fail();
       try { return await generate(); }
-      catch (err2) { throw new Error(honest); }
+      catch (err2) { throw fail(); }
     }
   }
 };
@@ -3335,7 +3348,7 @@ function restoreChatHistory(){
 async function ensureBrain(tier){
   tier = BRAIN_TIERS[tier] ? tier : "medium";
   if (engine && activeBrain === tier) return engine;
-  if (brainLoadingPromise) await brainLoadingPromise;
+  if (brainLoadingPromise){ try { await brainLoadingPromise; } catch(e){ /* fall through: make our own attempt */ } }
   if (engine && activeBrain === tier) return engine;
 
   const spec = BRAIN_TIERS[tier];
@@ -3346,7 +3359,17 @@ async function ensureBrain(tier){
     send.disabled = true;
     setStatus("Waking up the " + spec.label.toLowerCase() + " brain…");
     progress.textContent = "Waking up the " + spec.label.toLowerCase() + " brain from this iPad's storage — no download needed…";
-    if (!navigator.gpu) throw new Error("WebGPU is unavailable in this browser.");
+    if (!navigator.gpu){
+      const e = new Error("WebGPU is unavailable in this browser. [gpu-missing]");
+      e.code = "ZENO_GPU_MISSING"; throw e;
+    }
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      if (!adapter){
+        const e = new Error("WebGPU adapter request returned nothing. [adapter-null]");
+        e.code = "ZENO_ADAPTER_NULL"; throw e;
+      }
+    } catch(e){ if (e && e.code) throw e; /* adapter probe itself failed: let engine creation try */ }
     const w = await loadWebLLM();
     if (engine){
       try { if (typeof engine.unload === "function") await engine.unload(); } catch(e){}
@@ -3355,13 +3378,20 @@ async function ensureBrain(tier){
       updateBrainMeta();
     }
     const appConfig = { ...w.prebuiltAppConfig, cacheBackend: "cache" };
-    const next = await w.CreateMLCEngine(spec.id, {
-      appConfig,
-      initProgressCallback: report => {
-        progress.textContent = report?.text || ("Waking up the " + spec.label.toLowerCase() + " brain from this iPad's storage — no download needed…");
-      },
-      logLevel: "WARN"
-    }, ENGINE_OPTS);
+    let next = null, lastErr = null;
+    for (let attempt = 0; attempt < 2 && !next; attempt++){
+      if (attempt) await new Promise(r => setTimeout(r, 3000)); // let Safari release the GPU device
+      try {
+        next = await w.CreateMLCEngine(spec.id, {
+          appConfig,
+          initProgressCallback: report => {
+            progress.textContent = report?.text || ("Waking up the " + spec.label.toLowerCase() + " brain from this iPad's storage — no download needed…");
+          },
+          logLevel: "WARN"
+        }, ENGINE_OPTS);
+      } catch(e){ lastErr = e; }
+    }
+    if (!next) throw lastErr || new Error("Brain engine failed to start. [engine-fail]");
     engine = next;
     activeBrain = tier;
     try { window.ZenoStorage.setItem("zeno.brain.lastTier.v1", tier); } catch(e){}
@@ -3387,6 +3417,7 @@ async function ensureBrain(tier){
       setStatus(friendly ? friendly.status : "Initialization failed");
       progress.textContent = friendly ? friendly.text :
         "Something went wrong waking my brain — make sure Wi-Fi is on for the first download, close your other tabs, then tap Initialize Brain again.";
+      if (err && err.code) progress.textContent += " [" + err.code + "]";
       // Self-review (Trick 5): collect the init failure, measured, for the morning pass.
       try{ if (window.ZenoSelfReview) window.ZenoSelfReview.logError(window.ZenoSelfReview.classifyError(err)); }catch(e){}
     }
@@ -3395,6 +3426,7 @@ async function ensureBrain(tier){
   } finally {
     brainLoadingPromise = null;
     initializing = false;
+    init.disabled = false; // manual re-wake always available, even if engine wedged
     if (engine){ input.disabled = false; send.disabled = false; }
   }
 }
@@ -3402,7 +3434,17 @@ async function ensureBrain(tier){
 async function initialize(){
   if (initializing) return;
   try{
-    await ensureBrain(BrainRouter.pin || "medium");
+    if (engine){ // Andrew tapped Initialize: he wants a fresh brain, not the wedged one
+      try { if (typeof engine.unload === "function") await engine.unload(); } catch(e){}
+      engine = null; activeBrain = null; updateBrainMeta();
+    }
+    try { await ensureBrain(BrainRouter.pin || "medium"); }
+    catch(e){
+      if ((BrainRouter.pin || "medium") !== "fast"){
+        progress.textContent = "Medium brain couldn't start — trying the tiny Fast brain…";
+        await ensureBrain("fast");
+      } else throw e;
+    }
     input.focus();
   }catch(e){}
 }
@@ -4682,6 +4724,13 @@ async function generate(){
     // The raw error goes to the console for debugging, never to Andrew.
     const friendly = friendlyBrainError(err);
     if (!friendly) console.warn("Zeno generation error:", err);
+    // A failed generation may mean a dead GPU device behind a live-looking
+    // engine object. Drop it so Initialize/send re-wake cleanly.
+    if (isTokenizerGlitch(err) || !friendly){
+      try { if (engine && typeof engine.unload === "function") engine.unload(); } catch(e){}
+      engine = null; activeBrain = null; try { updateBrainMeta(); } catch(e){}
+      init.disabled = false;
+    }
     // Self-review (Trick 5): collect the failure, measured, for the morning pass.
     try{ if (window.ZenoSelfReview) window.ZenoSelfReview.logError(window.ZenoSelfReview.classifyError(err)); }catch(e){}
     add("zeno", friendly ? friendly.text :
